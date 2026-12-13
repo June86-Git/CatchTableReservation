@@ -48,6 +48,7 @@ public sealed class ReservationRunner(CatchTableBot bot, ServerTimeSync timeSync
         {
             await SyncTimeAsync(ct);
             log("매장 페이지를 다시 엽니다.");
+            await bot.OpenBrowserAsync();
             await bot.GoToShopAsync(config.ShopName, config.ShopUrl);
         }
 
@@ -159,6 +160,7 @@ public sealed class ReservationRunner(CatchTableBot bot, ServerTimeSync timeSync
             var fast = now >= window.FastFrom && now <= window.FastTo;
             try
             {
+                await RecoverBrowserAsync(config);
                 if (await TryOnceAsync(config, shopType)) return true;
 
                 // 느린 구간은 몇 시간씩 돌 수 있어 로그를 1분에 한 번만 남긴다
@@ -178,6 +180,18 @@ public sealed class ReservationRunner(CatchTableBot bot, ServerTimeSync timeSync
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 감시 중 브라우저가 닫혔거나 탭이 멈췄으면 다시 열고 매장 페이지로 이동한다.
+    /// </summary>
+    private async Task RecoverBrowserAsync(ReservationConfig config)
+    {
+        if (bot.IsOpen) return;
+
+        log("브라우저가 닫혔거나 멈춰 다시 엽니다.");
+        await bot.OpenBrowserAsync();
+        await bot.GoToShopAsync(config.ShopName, config.ShopUrl);
     }
 
     private Task<bool> TryOnceAsync(ReservationConfig config, ShopType shopType) =>

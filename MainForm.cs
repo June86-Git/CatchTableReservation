@@ -59,6 +59,9 @@ public sealed class MainForm : Form
     private readonly ReservationRunner _runner;
     private CancellationTokenSource? _cts;
 
+    // 로그 파일 저장에 실패하면 이후로는 화면에만 남긴다
+    private bool _logFileEnabled = true;
+
     public MainForm()
     {
         _bot = new CatchTableBot(Log);
@@ -513,6 +516,8 @@ public sealed class MainForm : Form
 
         _cts = new CancellationTokenSource();
         SetRunning(true);
+        // 자리를 비운 동안 화면이 꺼져 대기 모드로 들어가면 감시가 멈추므로 막는다 (UI 스레드에서 시작/해제)
+        using var keepAwake = KeepAwake.Start(Log);
         try
         {
             if (await _runner.RunAsync(config, _cts.Token))
@@ -633,7 +638,29 @@ public sealed class MainForm : Form
             return;
         }
 
-        _logBox.AppendText($"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        var line = $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}";
+        _logBox.AppendText(line);
+        AppendLogFile(line);
+    }
+
+    /// <summary>
+    /// 앱을 닫은 뒤에도 원인을 확인할 수 있도록 로그를 날짜별 파일에도 남긴다.
+    /// 저장에 실패하면 화면에 한 번 알리고 이후로는 파일 저장을 멈춘다.
+    /// </summary>
+    private void AppendLogFile(string line)
+    {
+        if (!_logFileEnabled) return;
+
+        try
+        {
+            Directory.CreateDirectory(AppPaths.LogDir);
+            File.AppendAllText(Path.Combine(AppPaths.LogDir, $"{DateTime.Now:yyyy-MM-dd}.log"), line);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logFileEnabled = false;
+            _logBox.AppendText($"[{DateTime.Now:HH:mm:ss.fff}] 로그 파일 저장에 실패해 이후로는 화면에만 남깁니다: {ex.Message}{Environment.NewLine}");
+        }
     }
 
     private void ShowWarning(string message) =>

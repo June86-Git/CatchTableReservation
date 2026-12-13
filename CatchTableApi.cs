@@ -100,6 +100,33 @@ internal static class CatchTableApi
             ReadEpochMs(info, "operationEndDateTime"));
     }
 
+    /// <summary>
+    /// 이 매장에 내 웨이팅이 등록되어 있는지 조회한다 (마이다이닝 화면이 쓰는 API 두 개).
+    /// - 진행 중 웨이팅(waitings/statuses)에 이 매장 ID가 있거나
+    /// - 예정 목록(reservations/_list PLANNED)에 이 매장의 웨이팅이 있으면 true.
+    /// 진행 중 웨이팅 응답 형식을 알아볼 수 없으면 예외를 던진다 (판단 불가).
+    /// </summary>
+    public static async Task<bool> HasActiveWaitingAsync(IPage page, string shopRef)
+    {
+        var statuses = await SendAsync(page, "GET", "/reservation-api/v1/waitings/statuses?includeSitting=true", null);
+        var waitings = statuses.GetProperty("waitings");
+        if (waitings.GetArrayLength() > 0)
+        {
+            var raw = waitings.GetRawText();
+            if (raw.Contains(shopRef, StringComparison.Ordinal)) return true;
+            // 다른 매장의 웨이팅인지 알 수 없는 형식이면 판단하지 않는다
+            if (!raw.Contains("shopRef", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new CatchTableApiException("진행 중 웨이팅 응답에서 매장 ID를 찾을 수 없습니다.");
+            }
+        }
+
+        var planned = await SendAsync(page, "GET", "/api/v4/user/reservations/_list?statusGroup=PLANNED&sortCode=ASC&size=50", null);
+        return planned.GetProperty("items").EnumerateArray().Any(item =>
+            item.GetProperty("reservationType").GetString() == "WAITING"
+            && item.GetProperty("shop").GetProperty("shopRef").GetString() == shopRef);
+    }
+
     /// <summary>요일별 기본 운영 시작 시각을 조회한다. 휴무일이거나 정보가 없으면 null.</summary>
     public static async Task<TimeOnly?> GetWeeklyStartTimeAsync(IPage page, string shopRef, DayOfWeek day)
     {

@@ -20,6 +20,7 @@ public sealed class CatchTableBot(Action<string> log) : IAsyncDisposable
     private static readonly TimeSpan SearchPollInterval = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan SlotWaitTime = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan SlotPollInterval = TimeSpan.FromMilliseconds(100);
+    private static readonly Regex CancelDialogRegex = new(CatchTableSelectors.CancelDialogPattern);
 
     // 로그인 세션을 유지하기 위한 브라우저 프로필 폴더
     private static readonly string ProfileDir = Path.Combine(
@@ -31,8 +32,10 @@ public sealed class CatchTableBot(Action<string> log) : IAsyncDisposable
     private IBrowserContext? _context;
     private IPage? _page;
     private (string ShopName, string Url)? _lastSearch;
+    // 탭이 멈추면(메모리 부족 등) 닫히지 않은 채 쓸 수 없게 되므로 따로 표시한다
+    private bool _crashed;
 
-    public bool IsOpen => _page is { IsClosed: false };
+    public bool IsOpen => _page is { IsClosed: false } && !_crashed;
 
     /// <summary>
     /// 브라우저를 열고 캐치테이블 메인으로 이동한다. 이미 열려 있으면 그대로 둔다.
@@ -55,6 +58,13 @@ public sealed class CatchTableBot(Action<string> log) : IAsyncDisposable
         _context.SetDefaultTimeout(DefaultTimeoutMs);
 
         _page = _context.Pages.Count > 0 ? _context.Pages[0] : await _context.NewPageAsync();
+        _crashed = false;
+        _page.Dialog += OnDialog;
+        _page.Crash += (_, _) =>
+        {
+            _crashed = true;
+            log("브라우저 탭이 멈췄습니다. 다음 확인 때 브라우저를 다시 엽니다.");
+        };
         await _page.GotoAsync(BaseUrl);
         log("브라우저를 열었습니다. 로그인이 안 되어 있으면 브라우저에서 직접 로그인해 주세요.");
     }
@@ -131,6 +141,31 @@ public sealed class CatchTableBot(Action<string> log) : IAsyncDisposable
         await ClickNextStepsAsync(page);
         await page.BringToFrontAsync();
         return true;
+    }
+
+    /// <summary>
+    /// 브라우저 기본 알림창(alert/confirm)을 처리한다. Playwright는 처리기가 없으면 모두 '취소'로 닫아 버린다.
+    /// 취소·삭제 같은 문구면 '취소', 그 외에는 '확인'을 누르고 문구를 로그에 남긴다.
+    /// </summary>
+    private async void OnDialog(object? sender, IDialog dialog)
+    {
+        try
+        {
+            if (CancelDialogRegex.IsMatch(dialog.Message))
+            {
+                log($"브라우저 알림창 → 취소: {dialog.Message}");
+                await dialog.DismissAsync();
+            }
+            else
+            {
+                log($"브라우저 알림창 → 확인: {dialog.Message}");
+                await dialog.AcceptAsync();
+            }
+        }
+        catch (PlaywrightException ex)
+        {
+            log($"브라우저 알림창 처리 실패: {ex.Message.Split('\n')[0]}");
+        }
     }
 
     private async Task InstallChromiumAsync()
@@ -351,14 +386,20 @@ public sealed class CatchTableBot(Action<string> log) : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_context is not null)
+        // 멈춘 브라우저는 닫다가 실패할 수 있어, 실패해도 다음에 새로 열 수 있게 상태는 비운다 (예외는 그대로 올린다)
+        try
         {
-            await _context.CloseAsync();
+            if (_context is not null)
+            {
+                await _context.CloseAsync();
+            }
         }
-
-        _playwright?.Dispose();
-        _page = null;
-        _context = null;
-        _playwright = null;
+        finally
+        {
+            _playwright?.Dispose();
+            _page = null;
+            _context = null;
+            _playwright = null;
+        }
     }
 }
